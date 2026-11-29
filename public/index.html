@@ -278,9 +278,36 @@ $("copyBtn").onclick=function(){var b=this;try{navigator.clipboard.writeText("da
 function touch(){dirty=true;D.updated=today();$("ud").value=D.updated;render()}
 function sw(i,j){var t=D.work[i];D.work[i]=D.work[j];D.work[j]=t;touch()}
 function pick(m,i){pend={m:m,i:i};$("file").value="";$("file").click()}
+var PART=50*1048576;
+function sendPart(s,num,blob,i,total){return new Promise(function(res,rej){
+  var x=new XMLHttpRequest();x.open("PUT","/api/mp/part?id="+s.id+"&u="+encodeURIComponent(s.uploadId)+"&n="+num);
+  x.upload.onprogress=function(e){say("Uploading "+Math.round((i*PART+e.loaded)/total*100)+"%")};
+  x.onload=function(){if(x.status===200){try{res(JSON.parse(x.responseText))}catch(e){rej(0)}}else rej(x.status)};
+  x.onerror=function(){rej(0)};x.send(blob)})}
+async function multi(f){
+  var s=null;
+  try{
+    var r=await fetch("/api/mp/start",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:f.type})});
+    if(!r.ok)throw r.status;s=await r.json();
+    var n=Math.ceil(f.size/PART),parts=[];
+    for(var i=0;i<n;i++){
+      var blob=f.slice(i*PART,(i+1)*PART),p=null,tries=0;
+      while(!p){try{p=await sendPart(s,i+1,blob,i,f.size)}catch(e){if(e===401)throw e;if(++tries>=3)throw e}}
+      parts.push(p);
+    }
+    var c=await fetch("/api/mp/finish",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:s.id,uploadId:s.uploadId,parts:parts})});
+    if(!c.ok)throw c.status;
+    say("");return s.id;
+  }catch(e){
+    say(e===401?"Session ended. Reload and sign in again.":"Upload failed.");
+    if(s){try{await fetch("/api/mp/abort",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:s.id,uploadId:s.uploadId})})}catch(_){}}
+    return null;
+  }
+}
 function put(f){return new Promise(function(res){
   if(!/^video\//.test(f.type)){say("Videos only.");return res(null)}
-  if(f.size>95*1048576){say("Over 95 MB. Export it smaller.");return res(null)}
+  if(f.size>2048*1048576){say("Over 2 GB. Export it smaller.");return res(null)}
+  if(f.size>95*1048576){multi(f).then(res);return}
   var x=new XMLHttpRequest();x.open("POST","/api/upload");x.setRequestHeader("content-type",f.type);
   x.upload.onprogress=function(e){if(e.lengthComputable)say("Uploading "+Math.round(e.loaded/e.total*100)+"%")};
   x.onload=function(){if(x.status===200){say("");try{res(JSON.parse(x.responseText).id)}catch(e){res(null)}}else{say(x.status===401?"Session ended. Reload and sign in again.":"Upload failed.");res(null)}};

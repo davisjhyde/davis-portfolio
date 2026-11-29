@@ -98,6 +98,13 @@ export default {
     if (p === "/api/logout" && m === "POST")
       return json({ ok: true }, 200, { "set-cookie": "dv=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0" });
     if (p.startsWith("/clips/") && m === "GET") return clip(req, env, p.slice(7));
+    if (p.startsWith("/posters/") && m === "GET") {
+      const id = p.slice(9);
+      if (!ID.test(id)) return new Response("Not found", { status: 404 });
+      const o = await env.CLIPS.get("posters/" + id);
+      if (!o) return new Response("Not found", { status: 404 });
+      return new Response(o.body, { headers: { "content-type": "image/jpeg", "cache-control": "public, max-age=31536000, immutable" } });
+    }
 
     if (p.startsWith("/api/")) {
       if (!(await authed(req, env))) return json({ error: "sign in required" }, 401);
@@ -119,6 +126,15 @@ export default {
         const id = crypto.randomUUID();
         await env.CLIPS.put("clips/" + id, req.body, { httpMetadata: { contentType: type } });
         return json({ id });
+      }
+
+      if (p.startsWith("/api/poster/") && m === "PUT") {
+        const id = p.slice(12);
+        const len = +req.headers.get("content-length") || 0;
+        if (!ID.test(id)) return json({ error: "bad id" }, 400);
+        if (!len || len > 3 * 1024 * 1024) return json({ error: "image must be under 3 MB" }, 413);
+        await env.CLIPS.put("posters/" + id, req.body, { httpMetadata: { contentType: "image/jpeg" } });
+        return json({ ok: true });
       }
 
       if (p === "/api/mp/start" && m === "POST") {
@@ -164,7 +180,7 @@ export default {
       if (p.startsWith("/api/clip/") && m === "DELETE") {
         const id = p.slice(10);
         if (!ID.test(id)) return json({ error: "bad id" }, 400);
-        await env.CLIPS.delete("clips/" + id);
+        await env.CLIPS.delete(["clips/" + id, "posters/" + id]);
         return json({ ok: true });
       }
       return json({ error: "not found" }, 404);

@@ -121,6 +121,46 @@ export default {
         return json({ id });
       }
 
+      if (p === "/api/mp/start" && m === "POST") {
+        let b;
+        try { b = await req.json(); } catch { b = {}; }
+        const type = String(b.type || "");
+        if (!type.startsWith("video/")) return json({ error: "videos only" }, 415);
+        const id = crypto.randomUUID();
+        const mp = await env.CLIPS.createMultipartUpload("clips/" + id, { httpMetadata: { contentType: type } });
+        return json({ id, uploadId: mp.uploadId });
+      }
+
+      if (p === "/api/mp/part" && m === "PUT") {
+        const q = new URL(req.url).searchParams;
+        const id = q.get("id"), u = q.get("u"), n = +q.get("n");
+        const len = +req.headers.get("content-length") || 0;
+        if (!ID.test(id || "") || !u || !Number.isInteger(n) || n < 1 || n > 10000) return json({ error: "bad request" }, 400);
+        if (!len || len > MAX) return json({ error: "part too large" }, 413);
+        const mp = env.CLIPS.resumeMultipartUpload("clips/" + id, u);
+        const part = await mp.uploadPart(n, req.body);
+        return json({ partNumber: part.partNumber, etag: part.etag });
+      }
+
+      if (p === "/api/mp/finish" && m === "POST") {
+        let b;
+        try { b = await req.json(); } catch { return json({ error: "bad request" }, 400); }
+        const ok = b && ID.test(b.id || "") && typeof b.uploadId === "string" && Array.isArray(b.parts) && b.parts.length > 0 && b.parts.length <= 10000 &&
+          b.parts.every((x) => x && Number.isInteger(x.partNumber) && typeof x.etag === "string");
+        if (!ok) return json({ error: "bad request" }, 400);
+        const mp = env.CLIPS.resumeMultipartUpload("clips/" + b.id, b.uploadId);
+        await mp.complete(b.parts.map((x) => ({ partNumber: x.partNumber, etag: x.etag })));
+        return json({ id: b.id });
+      }
+
+      if (p === "/api/mp/abort" && m === "POST") {
+        let b;
+        try { b = await req.json(); } catch { return json({ error: "bad request" }, 400); }
+        if (!ID.test(b.id || "") || typeof b.uploadId !== "string") return json({ error: "bad request" }, 400);
+        try { await env.CLIPS.resumeMultipartUpload("clips/" + b.id, b.uploadId).abort(); } catch {}
+        return json({ ok: true });
+      }
+
       if (p.startsWith("/api/clip/") && m === "DELETE") {
         const id = p.slice(10);
         if (!ID.test(id)) return json({ error: "bad id" }, 400);

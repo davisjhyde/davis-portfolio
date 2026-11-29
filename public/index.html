@@ -77,6 +77,8 @@ footer{margin-top:clamp(72px,10vw,130px);border-top:1px solid var(--line);paddin
 #player::backdrop{background:#000}
 #player video{width:100%;height:100%;object-fit:contain}
 #pc{position:absolute;top:calc(14px + env(safe-area-inset-top,0px));right:18px;font:inherit;color:#fff;background:none;border:0;cursor:pointer}
+#ld{position:absolute;inset:0;display:grid;place-items:center;color:#fff;font-size:15px;pointer-events:none;opacity:0;transition:opacity .2s}
+#ld.on{opacity:.9}
 #pw{border:1px solid var(--line);border-radius:14px;padding:22px;background:var(--bg);color:var(--fg);width:min(92vw,340px)}
 #pw::backdrop{background:rgba(0,0,0,.35)}
 #pw p{margin:0 0 12px}#pw input{width:100%;margin-bottom:10px}
@@ -155,7 +157,7 @@ body.scrub,body.scrub *{cursor:grabbing!important;user-select:none}
   <div class="bt"><button type="button" id="pcancel">Cancel</button><button type="button" class="pri" id="pok">Continue</button></div>
 </dialog>
 
-<dialog id="player" aria-label="Clip player"><video id="pv" controls playsinline loop></video><button id="pc" type="button">Close ✕</button></dialog>
+<dialog id="player" aria-label="Clip player"><video id="pv" controls playsinline loop></video><div id="ld">Loading…</div><button id="pc" type="button">Close ✕</button></dialog>
 
 <script>
 function $(i){return document.getElementById(i)}
@@ -178,11 +180,11 @@ function item(c,i,work){
   var d=document.createElement("div");d.className="clip";d.dataset.i=i;d.dataset.w=work?"1":"0";
   if(c&&ID.test(c.id)){
     var src="/clips/"+c.id;
-    d.classList.add("has");var v=document.createElement("video");v.src=src;v.muted=true;v.loop=true;v.autoplay=true;v.playsInline=true;v.preload="metadata";d.appendChild(v);
+    d.classList.add("has");var v=document.createElement("video");v.src=src;v.muted=true;v.loop=true;v.playsInline=true;v.preload="none";v.poster="/posters/"+c.id;var im=new Image();im.onerror=function(){v.preload="metadata"};im.src=v.poster;VIS.watch(v);d.appendChild(v);
     var b=document.createElement("button");b.className="snd";b.type="button";b.textContent="🔇";b.setAttribute("aria-label","Toggle sound");
     b.onclick=function(e){e.stopPropagation();var on=v.muted;document.querySelectorAll(".clip video").forEach(function(x){x.muted=true});document.querySelectorAll(".snd").forEach(function(x){x.textContent="🔇"});if(on){v.muted=false;b.textContent="🔊"}};
     d.appendChild(b);
-    if(!editing){d.style.cursor="pointer";d.onclick=function(){pv.src=src;dlg.showModal();pv.play()}}
+    if(!editing){d.style.cursor="pointer";d.onclick=function(){openP(src)}}
   }else{var p=document.createElement("div");p.className="ph";p.innerHTML=PLAY;d.appendChild(p)}
   if(editing&&c){
     var t=document.createElement("div");t.className="tools";
@@ -233,8 +235,21 @@ function view(first){
 addEventListener("hashchange",function(){view()});view(true);
 $("nC").onclick=function(e){e.preventDefault();$("contact").scrollIntoView({behavior:"smooth"})};
 
+/* playback: show a still frame, and only play the clips that are on screen (two at most) */
+var VIS={set:[],block:false,io:null,
+  init:function(){var s=this;this.io=new IntersectionObserver(function(es){es.forEach(function(e){var v=e.target,i=s.set.indexOf(v);if(e.isIntersecting){if(i<0)s.set.push(v)}else if(i>-1)s.set.splice(i,1)});s.run()},{threshold:.5})},
+  watch:function(v){if(this.io)this.io.observe(v);else v.autoplay=true},
+  run:function(){var ok=this.block?[]:this.set.slice(-2);document.querySelectorAll(".clip video").forEach(function(v){
+    if(ok.indexOf(v)>-1){if(v.paused){v.preload="auto";var p=v.play();if(p&&p.catch)p.catch(function(){})}}else if(!v.paused)v.pause()})}
+};
+if("IntersectionObserver" in window)VIS.init();
+
 /* player */
-function closeP(){pv.pause();dlg.close()}
+function openP(src){VIS.block=true;VIS.run();$("ld").classList.add("on");pv.preload="auto";pv.src=src;dlg.showModal();var p=pv.play();if(p&&p.catch)p.catch(function(){})}
+function closeP(){pv.pause();pv.removeAttribute("src");if(dlg.open)dlg.close()}
+dlg.addEventListener("close",function(){pv.pause();VIS.block=false;VIS.run()});
+["canplay","playing"].forEach(function(n){pv.addEventListener(n,function(){$("ld").classList.remove("on")})});
+pv.addEventListener("waiting",function(){$("ld").classList.add("on")});
 $("pc").onclick=closeP;dlg.addEventListener("click",function(e){if(e.target===dlg)closeP()});
 
 /* timecode, 24 fps */
@@ -278,6 +293,21 @@ $("copyBtn").onclick=function(){var b=this;try{navigator.clipboard.writeText("da
 function touch(){dirty=true;D.updated=today();$("ud").value=D.updated;render()}
 function sw(i,j){var t=D.work[i];D.work[i]=D.work[j];D.work[j]=t;touch()}
 function pick(m,i){pend={m:m,i:i};$("file").value="";$("file").click()}
+/* grab a still frame from the file on your computer and save it next to the clip */
+async function makePoster(file,id){
+  try{
+    var u=URL.createObjectURL(file),v=document.createElement("video");
+    v.muted=true;v.playsInline=true;v.preload="auto";v.src=u;
+    await new Promise(function(res,rej){v.onloadeddata=res;v.onerror=rej;setTimeout(rej,15000)});
+    v.currentTime=Math.min(1,(v.duration||2)/2);
+    await new Promise(function(res,rej){v.onseeked=res;v.onerror=rej;setTimeout(rej,8000)});
+    var w=Math.min(1280,v.videoWidth),h=Math.round(w*v.videoHeight/v.videoWidth),c=document.createElement("canvas");
+    c.width=w;c.height=h;c.getContext("2d").drawImage(v,0,0,w,h);
+    var blob=await new Promise(function(r){c.toBlob(r,"image/jpeg",.8)});
+    URL.revokeObjectURL(u);
+    if(blob)await fetch("/api/poster/"+id,{method:"PUT",headers:{"content-type":"image/jpeg"},body:blob});
+  }catch(e){}
+}
 var PART=50*1048576;
 function sendPart(s,num,blob,i,total){return new Promise(function(res,rej){
   var x=new XMLHttpRequest();x.open("PUT","/api/mp/part?id="+s.id+"&u="+encodeURIComponent(s.uploadId)+"&n="+num);
@@ -312,8 +342,8 @@ function put(f){return new Promise(function(res){
   x.upload.onprogress=function(e){if(e.lengthComputable)say("Uploading "+Math.round(e.loaded/e.total*100)+"%")};
   x.onload=function(){if(x.status===200){say("");try{res(JSON.parse(x.responseText).id)}catch(e){res(null)}}else{say(x.status===401?"Session ended. Reload and sign in again.":"Upload failed.");res(null)}};
   x.onerror=function(){say("Upload failed.");res(null)};x.send(f)})}
-async function addClips(fs){for(var k=0;k<fs.length;k++){var id=await put(fs[k]);if(id){D.work.unshift({id:id});touch()}}}
-async function replaceAt(i,f){var id=await put(f);if(!id)return;var o=D.work[i];D.archive.unshift({id:o.id,month:mon()});D.work[i]={id:id};touch()}
+async function addClips(fs){for(var k=0;k<fs.length;k++){var id=await put(fs[k]);if(id){makePoster(fs[k],id);D.work.unshift({id:id});touch()}}}
+async function replaceAt(i,f){var id=await put(f);if(!id)return;makePoster(f,id);var o=D.work[i];D.archive.unshift({id:o.id,month:mon()});D.work[i]={id:id};touch()}
 $("eAdd").onclick=function(){pick("a",0)};
 $("file").onchange=function(){var f=Array.from(this.files);if(!f.length||!pend)return;if(pend.m==="r")replaceAt(pend.i,f[0]);else addClips(f)};
 addEventListener("dragover",function(e){if(editing)e.preventDefault()});
